@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AirCanvas Pro - Gesture Painting</title>
+    <link rel="stylesheet" href="style.css">
+    <!-- MediaPipe Hands -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <!-- Tailwind CSS for utility classes -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Font Awesome for icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+</head>
+<body class="bg-gray-900 text-white overflow-hidden font-sans">
+    
+    <!-- Minimalist Loader Overlay -->
+    <div id="loader-overlay" class="absolute inset-0 z-[100] flex items-center justify-center bg-[#09090b] transition-all duration-1000 ease-in-out">
+        <div class="flex flex-col items-center justify-center">
+            
+            <!-- Modern Graphical Element -->
+            <div class="relative w-16 h-16 mb-12 flex items-center justify-center">
+                <!-- Outer rotating thin square -->
+                <div class="absolute w-full h-full border border-white/10 rounded-lg animate-[spin_4s_linear_infinite]"></div>
+                <!-- Inner spinning square -->
+                <div class="absolute w-10 h-10 border border-white/40 rounded-lg animate-[spin_3s_ease-in-out_infinite_alternate]"></div>
+                <!-- Core pulsating dot -->
+                <div class="absolute w-2 h-2 bg-white rounded-full shadow-[0_0_15px_rgba(255,255,255,1)] animate-pulse"></div>
+            </div>
+
+            <!-- Typography -->
+            <div class="text-center flex flex-col items-center">
+                <h2 class="text-white text-lg tracking-[0.3em] font-light uppercase flex items-center">
+                    AirCanvas<span class="font-medium text-white/40 ml-2">PRO</span>
+                </h2>
+                
+                <div class="mt-6 flex items-center gap-4">
+                    <div class="h-[1px] w-8 bg-gradient-to-r from-transparent to-white/20"></div>
+                    <p class="text-white/40 text-[9px] tracking-[0.4em] uppercase font-light" id="loader-text">Loading System</p>
+                    <div class="h-[1px] w-8 bg-gradient-to-l from-transparent to-white/20"></div>
+                </div>
+            </div>
+
+        </div>
+    </div>
+
+    <!-- UI Overlay -->
+    <div id="ui-layer" class="absolute inset-0 z-10 pointer-events-none flex flex-col justify-between p-4">
+        
+        <!-- Top Bar -->
+        <div class="flex justify-between items-start pointer-events-auto">
+            <div>
+                <h1 class="text-3xl font-extrabold bg-clip-text text-transparent bg-gradient-to-r from-blue-400 to-purple-500 drop-shadow-md">AirCanvas Pro</h1>
+                <p class="text-sm text-gray-400 mt-1 font-medium tracking-wide">Interactive Hand Gesture Painting</p>
+                <div id="status-indicator" class="mt-3 flex items-center gap-2 text-sm bg-gray-800/80 px-4 py-1.5 rounded-full w-max backdrop-blur border border-gray-700/50 shadow-lg">
+                    <div id="status-dot" class="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse"></div>
+                    <span id="status-text" class="font-semibold text-gray-200">Camera Starting...</span>
+                </div>
+            </div>
+            
+            <div class="flex flex-col items-end gap-3">
+                <div class="bg-gray-800/80 backdrop-blur border border-gray-700/50 px-4 py-1.5 rounded-xl text-sm flex items-center gap-2 shadow-lg">
+                    <i class="fas fa-tachometer-alt text-blue-400"></i>
+                    <span id="fps-counter" class="font-mono font-bold text-gray-200">0 FPS</span>
+                </div>
+                <div class="flex gap-2">
+                    <button id="fullscreen-btn" class="bg-gray-800/80 hover:bg-gray-700 border border-gray-700/50 p-3 rounded-xl transition-colors shadow-lg group" title="Toggle Fullscreen">
+                        <i class="fas fa-expand text-gray-300 group-hover:text-white transition-colors"></i>
+                    </button>
+                    <button id="save-btn" class="bg-gradient-to-br from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 border border-blue-500/50 p-3 rounded-xl transition-all shadow-lg shadow-blue-500/20 group" title="Save Drawing">
+                        <i class="fas fa-download text-white group-hover:scale-110 transition-transform"></i>
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Gesture Guide Overlay -->
+        <div id="instructions" class="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 bg-gray-900/95 backdrop-blur-xl p-8 rounded-3xl border border-gray-700 shadow-2xl shadow-purple-500/10 max-w-md w-full text-center pointer-events-auto transition-opacity duration-500">
+            <h2 class="text-2xl font-bold mb-6 text-white">How to Paint</h2>
+            <div class="grid grid-cols-1 gap-4 mb-8 text-left text-gray-300 text-sm">
+                <div class="flex items-center gap-4 bg-gray-800/50 p-3 rounded-xl border border-gray-700/50">
+                    <div class="w-10 h-10 rounded-full bg-blue-500/20 flex items-center justify-center shrink-0">
+                        <i class="fas fa-hand-pointer text-blue-400 text-lg"></i>
+                    </div>
+                    <div><span class="font-bold text-white block mb-0.5">Draw</span> Index to Thumb + Others Open</div>
+                </div>
+                <div class="flex items-center gap-4 bg-gray-800/50 p-3 rounded-xl border border-gray-700/50">
+                    <div class="w-10 h-10 rounded-full bg-pink-500/20 flex items-center justify-center shrink-0">
+                        <i class="fas fa-eraser text-pink-400 text-lg"></i>
+                    </div>
+                    <div><span class="font-bold text-white block mb-0.5">Erase</span> Extend Pinky Finger only</div>
+                </div>
+                <div class="flex items-center gap-4 bg-gray-800/50 p-3 rounded-xl border border-gray-700/50">
+                    <div class="w-10 h-10 rounded-full bg-green-500/20 flex items-center justify-center shrink-0">
+                        <i class="fas fa-arrows-alt-h text-green-400 text-lg"></i>
+                    </div>
+                    <div><span class="font-bold text-white block mb-0.5">Undo / Redo</span> Right Hand Swipe = Undo | Left Hand Swipe = Redo</div>
+                </div>
+                <div class="flex items-center gap-4 bg-gray-800/50 p-3 rounded-xl border border-gray-700/50">
+                    <div class="w-10 h-10 rounded-full bg-yellow-500/20 flex items-center justify-center shrink-0">
+                        <i class="fas fa-hand-back-fist text-yellow-400 text-lg"></i>
+                    </div>
+                    <div><span class="font-bold text-white block mb-0.5">Drag</span> Clench Fist to move artwork</div>
+                </div>
+                <div class="flex items-center gap-4 bg-gray-800/50 p-3 rounded-xl border border-gray-700/50">
+                    <div class="w-10 h-10 rounded-full bg-red-500/20 flex items-center justify-center shrink-0">
+                        <i class="fas fa-hands text-red-400 text-lg"></i>
+                    </div>
+                    <div><span class="font-bold text-white block mb-0.5">Clear Canvas</span> Clap both hands together</div>
+                </div>
+            </div>
+            <button id="start-btn" class="w-full bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-500 hover:to-purple-500 text-white font-bold py-3.5 px-6 rounded-xl shadow-lg transform hover:-translate-y-0.5 transition-all focus:outline-none focus:ring-2 focus:ring-purple-500 focus:ring-offset-2 focus:ring-offset-gray-900">
+                Got it, Let's Paint!
+            </button>
+        </div>
+        
+        <!-- Sidebar Controls -->
+        <div class="pointer-events-auto flex justify-between items-end">
+            <!-- Tools Sidebar -->
+            <div class="bg-gray-800/80 backdrop-blur-md border border-gray-700/50 p-4 rounded-3xl flex flex-col gap-4 shadow-2xl">
+                <!-- Colors -->
+                <div class="flex flex-col gap-3 items-center" id="color-palette">
+                    <button class="color-btn w-10 h-10 rounded-full bg-red-500 border-2 border-transparent hover:scale-110 transition-transform focus:outline-none shadow-lg shadow-red-500/20" data-color="#ef4444"></button>
+                    <button class="color-btn w-10 h-10 rounded-full bg-orange-500 border-2 border-transparent hover:scale-110 transition-transform focus:outline-none shadow-lg shadow-orange-500/20" data-color="#f97316"></button>
+                    <button class="color-btn w-10 h-10 rounded-full bg-yellow-400 border-2 border-transparent hover:scale-110 transition-transform focus:outline-none shadow-lg shadow-yellow-400/20" data-color="#facc15"></button>
+                    <button class="color-btn w-10 h-10 rounded-full bg-green-500 border-2 border-transparent hover:scale-110 transition-transform focus:outline-none shadow-lg shadow-green-500/20" data-color="#22c55e"></button>
+                    <button class="color-btn w-10 h-10 rounded-full bg-blue-500 border-2 border-transparent hover:scale-110 transition-transform focus:outline-none shadow-lg shadow-blue-500/20" data-color="#3b82f6"></button>
+                    <button class="color-btn w-10 h-10 rounded-full bg-purple-500 border-2 border-transparent hover:scale-110 transition-transform focus:outline-none shadow-lg shadow-purple-500/20" data-color="#a855f7"></button>
+                    <button class="color-btn w-10 h-10 rounded-full bg-white border-2 border-gray-600 hover:scale-110 transition-transform focus:outline-none shadow-lg ring-2 ring-white ring-offset-2 ring-offset-gray-800 active-color" data-color="#ffffff"></button>
+                </div>
+                
+                <div class="w-full h-px bg-gray-700/50 my-1"></div>
+                
+                <!-- Brush Sizes -->
+                <div class="flex flex-col gap-3 items-center" id="size-palette">
+                    <button class="size-btn w-10 h-10 flex items-center justify-center rounded-xl hover:bg-gray-700 transition-colors group" data-size="5">
+                        <div class="w-1.5 h-1.5 bg-gray-400 group-hover:bg-white rounded-full transition-colors"></div>
+                    </button>
+                    <button class="size-btn w-10 h-10 flex items-center justify-center rounded-xl hover:bg-gray-700 bg-gray-700/80 transition-colors border border-gray-600 active-size" data-size="10">
+                        <div class="w-3 h-3 bg-white rounded-full"></div>
+                    </button>
+                    <button class="size-btn w-10 h-10 flex items-center justify-center rounded-xl hover:bg-gray-700 transition-colors group" data-size="20">
+                        <div class="w-5 h-5 bg-gray-400 group-hover:bg-white rounded-full transition-colors"></div>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Action Buttons Bottom Right -->
+            <div class="flex gap-4">
+                <button id="mode-toggle-btn" class="bg-gray-800/80 backdrop-blur-md border border-gray-700/50 hover:bg-gray-700 px-5 h-14 rounded-2xl shadow-xl transition-all flex items-center gap-3 group" title="Switch Tracking Mode">
+                    <i class="fas fa-hand-paper text-blue-400 group-hover:scale-110 transition-transform"></i>
+                    <span id="mode-text" class="text-xs font-bold uppercase tracking-widest text-gray-300">1 Hand</span>
+                </button>
+                <button id="undo-btn" class="bg-gray-800/80 backdrop-blur-md border border-gray-700/50 hover:bg-gray-700 w-14 h-14 rounded-2xl shadow-xl transition-all flex items-center justify-center group" title="Undo">
+                    <i class="fas fa-undo text-gray-300 group-hover:text-white text-lg"></i>
+                </button>
+                <button id="redo-btn" class="bg-gray-800/80 backdrop-blur-md border border-gray-700/50 hover:bg-gray-700 w-14 h-14 rounded-2xl shadow-xl transition-all flex items-center justify-center group" title="Redo">
+                    <i class="fas fa-redo text-gray-300 group-hover:text-white text-lg"></i>
+                </button>
+                <button id="clear-btn" class="bg-red-500/10 backdrop-blur-md border border-red-500/50 hover:bg-red-500/20 w-14 h-14 rounded-2xl shadow-xl transition-all flex items-center justify-center group" title="Clear Canvas">
+                    <i class="fas fa-trash text-red-400 group-hover:text-red-300 text-lg"></i>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Main Container -->
+    <div class="relative w-full h-screen overflow-hidden bg-gray-950 flex items-center justify-center">
+        <!-- Hidden video element for MediaPipe input -->
+        <video id="input_video" class="hidden" autoplay playsinline></video>
+        
+        <!-- Video Feed Preview (Mirrored) -->
+        <canvas id="video_canvas" class="absolute inset-0 w-full h-full object-cover opacity-50 transition-all duration-500"></canvas>
+        
+        <!-- Drawing Canvas -->
+        <canvas id="output_canvas" class="absolute inset-0 w-full h-full object-cover pointer-events-none drop-shadow-2xl"></canvas>
+    </div>
+
+    <script src="script.js"></script>
+</body>
+</html>

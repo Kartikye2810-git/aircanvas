@@ -1,0 +1,102 @@
+/* Custom styles not covered by Tailwind */
+:root {
+    --primary-color: #ffffff;
+}
+
+body {
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+canvas {
+    display: block;
+}
+
+/* Enhance active states for tools */
+.color-btn.active-color {
+    transform: scale(1.15);
+    box-shadow: 0 0 15px rgba(255, 255, 255, 0.4);
+}
+
+.size-btn.active-size div {
+    background-color: white;
+}
+
+/* Animations */
+@keyframes spin-slow {
+    0% { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
+}
+
+@keyframes spin-reverse {
+    0% { transform: rotate(360deg); }
+    100% { transform: rotate(0deg); }
+}
+
+@keyframes float-pulse {
+    0%, 100% { transform: translateY(0) scale(1); opacity: 0.8; }
+    50% { transform: translateY(-10px) scale(1.05); opacity: 1; }
+}
+
+@keyframes pulse-soft {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.7; transform: scale(1.2); }
+}
+
+@keyframes modern-progress-scan {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(300%); }
+}
+
+.modern-progress {
+    animation: modern-progress-scan 2.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+
+#status-dot.animate-pulse {
+    animation: pulse-soft 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+/* Scrollbar hiding for neatness */
+::-webkit-scrollbar {
+    display: none;
+}
+* {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+}
+
+/* Canvas drawing specific styles */
+#output_canvas {
+    mix-blend-mode: normal; 
+}
+
+#video_canvas {
+    filter: brightness(1.1) contrast(1.2) grayscale(0.1) blur(0.5px);
+    transition: opacity 0.5s ease, filter 0.5s ease;
+    image-rendering: pixelated;
+}
+
+/* Visual Notations (Screen Glows) */
+.notation-active {
+    transition: box-shadow 0.3s ease;
+}
+
+.notation-draw {
+    box-shadow: inset 0 0 60px var(--brush-color);
+}
+
+.notation-drag {
+    box-shadow: inset 0 0 60px rgba(168, 85, 247, 0.5); /* Purple */
+}
+
+.notation-swipe {
+    box-shadow: inset 0 0 60px rgba(250, 204, 21, 0.6); /* Yellow */
+}
+
+/* Background gradient for depth */
+body {
+    background: radial-gradient(circle at center, #111827 0%, #030712 100%);
+}

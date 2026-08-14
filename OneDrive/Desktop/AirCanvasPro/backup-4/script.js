@@ -1,0 +1,832 @@
+// --- Globals & State ---
+const videoElement = document.getElementById('input_video');
+const videoCanvas = document.getElementById('video_canvas');
+const videoCtx = videoCanvas.getContext('2d');
+const outputCanvas = document.getElementById('output_canvas');
+const outputCtx = outputCanvas.getContext('2d');
+
+const statusText = document.getElementById('status-text');
+const statusDot = document.getElementById('status-dot');
+const fpsCounter = document.getElementById('fps-counter');
+
+// State
+let currentColor = '#ffffff';
+let currentSize = 10;
+let strokes = []; // Array of strokes for Undo/Redo
+let undoStack = []; // Array of image data or stroke paths
+
+// Multi-hand state
+let trackingMode = 2; // 1 or 2
+const handStates = {
+    'Left': { 
+        isDrawing: false, 
+        lastX: 0, lastY: 0, 
+        smoothedX: window.innerWidth / 2, 
+        smoothedY: window.innerHeight / 2,
+        currentGesture: 'IDLE',
+        activeStroke: null,
+        swipeStartX: 0,
+        swipeStartTime: 0,
+        swipeTriggered: false,
+        dragState: {
+            isDragging: false,
+            selectedStroke: null,
+            startX: 0,
+            startY: 0,
+            originalPoints: null,
+            isOverTrash: false
+        }
+    },
+    'Right': { 
+        isDrawing: false, 
+        lastX: 0, lastY: 0, 
+        smoothedX: window.innerWidth / 2, 
+        smoothedY: window.innerHeight / 2,
+        currentGesture: 'IDLE',
+        activeStroke: null,
+        swipeStartX: 0,
+        swipeStartTime: 0,
+        swipeTriggered: false,
+        dragState: {
+            isDragging: false,
+            selectedStroke: null,
+            startX: 0,
+            startY: 0,
+            originalPoints: null,
+            isOverTrash: false
+        }
+    }
+};
+
+// Configuration
+const CONFIDENCE = 0.8;
+const SMOOTHING = 0.45; // Smoother interpolation for two-hand precision
+
+// FPS calculation
+let lastFrameTime = performance.now();
+let frameCount = 0;
+
+// Global Cooldowns
+let undoCooldown = 0;
+let clearCooldown = 0;
+
+// Drawing State
+let allStrokes = []; // [{ points: [{x,y}], color, size, isEraser, bounds }]
+let redoStack = []; 
+let hoveredStroke = null;
+
+/**
+ * Calculates shortest distance from (px, py) to any point on a stroke.
+ */
+function getDistanceToStroke(px, py, stroke) {
+    let minDist = Infinity;
+    // Performance: Only check every few points if stroke is very long
+    const step = stroke.points.length > 100 ? 10 : 2;
+    for (let i = 0; i < stroke.points.length; i += step) {
+        const p = stroke.points[i];
+        const d = Math.sqrt((px - p.x)**2 + (py - p.y)**2);
+        if (d < minDist) minDist = d;
+        if (minDist < 5) break; // Optimization: close enough
+    }
+    return minDist;
+}
+
+/**
+ * Redraws all strokes in the allStrokes array onto the output canvas.
+ */
+function renderAllStrokes() {
+    outputCtx.clearRect(0, 0, outputCanvas.width, outputCanvas.height);
+    
+    allStrokes.forEach(stroke => {
+        if (stroke.points.length < 1) return;
+        
+        outputCtx.beginPath();
+        outputCtx.globalCompositeOperation = stroke.isEraser ? 'destination-out' : 'source-over';
+        outputCtx.strokeStyle = stroke.color;
+        outputCtx.lineWidth = stroke.size;
+        outputCtx.lineCap = 'round';
+        outputCtx.lineJoin = 'round';
+
+        // Highlight hovered stroke
+        const isAnyDragging = handStates['Left'].dragState.isDragging || handStates['Right'].dragState.isDragging;
+        if (stroke === hoveredStroke && !isAnyDragging) {
+            outputCtx.shadowBlur = 20;
+            outputCtx.shadowColor = stroke.color;
+        } else {
+            outputCtx.shadowBlur = 0;
+        }
+        
+        const first = stroke.points[0];
+        outputCtx.moveTo(first.x, first.y);
+        
+        for (let i = 1; i < stroke.points.length; i++) {
+            outputCtx.lineTo(stroke.points[i].x, stroke.points[i].y);
+        }
+        outputCtx.stroke();
+    });
+    
+    outputCtx.globalCompositeOperation = 'source-over'; // Reset
+}
+
+/**
+ * Calculates the bounding box of a stroke.
+ */
+function updateStrokeBounds(stroke) {
+    if (stroke.points.length === 0) return null;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    stroke.points.forEach(p => {
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.y > maxY) maxY = p.y;
+    });
+    const padding = stroke.size / 2 + 10;
+    stroke.bounds = {
+        x: minX - padding,
+        y: minY - padding,
+        w: (maxX - minX) + padding * 2,
+        h: (maxY - minY) + padding * 2
+    };
+}
+
+// Set up UI Elements
+document.getElementById('start-btn').addEventListener('click', () => {
+    const instructions = document.getElementById('instructions');
+    instructions.style.opacity = '0';
+    instructions.style.transform = 'translate(-50%, -60%) scale(0.95)';
+    setTimeout(() => instructions.style.display = 'none', 500);
+});
+
+// Fullscreen
+document.getElementById('fullscreen-btn').addEventListener('click', () => {
+    if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen().catch(err => {
+            console.error(`Error attempting to enable fullscreen: ${err.message}`);
+        });
+    } else {
+        document.exitFullscreen();
+    }
+});
+
+// Color & Size selection logic
+document.querySelectorAll('.color-btn').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+        document.querySelectorAll('.color-btn').forEach(b => {
+            b.classList.remove('ring-2', 'ring-white', 'ring-offset-2', 'ring-offset-gray-800', 'active-color');
+        });
+        e.target.classList.add('ring-2', 'ring-white', 'ring-offset-2', 'ring-offset-gray-800', 'active-color');
+        currentColor = e.target.dataset.color;
+    });
+});
+
+document.querySelectorAll('.size-btn').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+        document.querySelectorAll('.size-btn').forEach(b => {
+            b.classList.remove('bg-gray-700/80', 'border', 'border-gray-600', 'active-size');
+            b.querySelector('div').classList.remove('bg-white');
+            b.querySelector('div').classList.add('bg-gray-400');
+        });
+        e.currentTarget.classList.add('bg-gray-700/80', 'border', 'border-gray-600', 'active-size');
+        e.currentTarget.querySelector('div').classList.remove('bg-gray-400');
+        e.currentTarget.querySelector('div').classList.add('bg-white');
+        currentSize = parseInt(e.currentTarget.dataset.size);
+    });
+});
+
+// Canvas Setup
+function resizeCanvas() {
+    videoCanvas.width = window.innerWidth;
+    videoCanvas.height = window.innerHeight;
+    
+    // We need to save the current drawing before resizing
+    const tempCanvas = document.createElement('canvas');
+    tempCanvas.width = outputCanvas.width;
+    tempCanvas.height = outputCanvas.height;
+    tempCanvas.getContext('2d').drawImage(outputCanvas, 0, 0);
+    
+    outputCanvas.width = window.innerWidth;
+    outputCanvas.height = window.innerHeight;
+    
+    // Restore
+    outputCtx.drawImage(tempCanvas, 0, 0);
+    
+    // Set default styles
+    outputCtx.lineCap = 'round';
+    outputCtx.lineJoin = 'round';
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas(); // Initial call
+
+// Basic Canvas Functions
+/**
+ * Saves the current stroke state (for vector-based undo/redo).
+ * No longer needs snapshots as strokes are already stored.
+ */
+function saveState() {
+    // Redo stack is cleared on new strokes (handled in onResults)
+}
+
+/**
+ * Undoes the last stroke.
+ */
+function undo() {
+    if (allStrokes.length > 0) {
+        redoStack.push(allStrokes.pop());
+        renderAllStrokes();
+    }
+}
+
+/**
+ * Redoes the last undone stroke.
+ */
+function redo() {
+    if (redoStack.length > 0) {
+        allStrokes.push(redoStack.pop());
+        renderAllStrokes();
+    }
+}
+
+/**
+ * Clears all strokes.
+ */
+function clearCanvas() {
+    allStrokes = [];
+    redoStack = [];
+    renderAllStrokes();
+}document.getElementById('clear-btn').addEventListener('click', () => {
+    // Adding button animation
+    const btn = document.getElementById('clear-btn');
+    btn.classList.add('scale-95');
+    setTimeout(() => btn.classList.remove('scale-95'), 150);
+    clearCanvas();
+});
+
+document.getElementById('undo-btn').addEventListener('click', () => {
+    const btn = document.getElementById('undo-btn');
+    btn.classList.add('scale-95');
+    setTimeout(() => btn.classList.remove('scale-95'), 150);
+    undo();
+});
+
+document.getElementById('redo-btn').addEventListener('click', () => {
+    const btn = document.getElementById('redo-btn');
+    btn.classList.add('scale-95');
+    setTimeout(() => btn.classList.remove('scale-95'), 150);
+    redo();
+});
+
+// Mode Toggle
+document.getElementById('mode-toggle-btn').addEventListener('click', () => {
+    trackingMode = trackingMode === 1 ? 2 : 1;
+    const modeText = document.getElementById('mode-text');
+    const modeIcon = document.getElementById('mode-toggle-btn').querySelector('i');
+    
+    if (trackingMode === 2) {
+        modeText.innerText = '2 Hands';
+        modeIcon.className = 'fas fa-hands text-purple-400 group-hover:scale-110 transition-transform';
+    } else {
+        modeText.innerText = '1 Hand';
+        modeIcon.className = 'fas fa-hand-paper text-blue-400 group-hover:scale-110 transition-transform';
+    }
+    
+    hands.setOptions({ 
+        maxNumHands: trackingMode,
+        selfieMode: true 
+    });
+    
+    // Reset states
+    Object.keys(handStates).forEach(side => {
+        handStates[side].isDrawing = false;
+    });
+});
+
+document.getElementById('save-btn').addEventListener('click', () => {
+    const compositeCanvas = document.createElement('canvas');
+    compositeCanvas.width = outputCanvas.width;
+    compositeCanvas.height = outputCanvas.height;
+    const ctx = compositeCanvas.getContext('2d');
+    
+    // Draw solid dark background
+    ctx.fillStyle = '#0a0a0a';
+    ctx.fillRect(0, 0, compositeCanvas.width, compositeCanvas.height);
+    
+    // Output canvas needs to be flipped back horizontally before saving since it's mirrored in CSS
+    ctx.save();
+    ctx.translate(compositeCanvas.width, 0);
+    ctx.scale(-1, 1);
+    ctx.drawImage(outputCanvas, 0, 0);
+    ctx.restore();
+
+    const link = document.createElement('a');
+    link.download = 'AirCanvas_Pro_' + new Date().getTime() + '.png';
+    link.href = compositeCanvas.toDataURL('image/png');
+    link.click();
+});
+
+
+// --- Gesture Recognition Math ---
+function calcDistance(p1, p2) {
+    return Math.sqrt(Math.pow(p1.x - p2.x, 2) + Math.pow(p1.y - p2.y, 2));
+}
+
+function getGesture(landmarks) {
+    if (!landmarks) return 'IDLE';
+
+    // Indices for landmarks
+    const wrist = landmarks[0];
+    const thumbTip = landmarks[4];
+    const indexTip = landmarks[8];
+    const middleTip = landmarks[12];
+    const ringTip = landmarks[16];
+    const pinkyTip = landmarks[20];
+    
+    const indexPIP = landmarks[6];
+    const middlePIP = landmarks[10];
+    const ringPIP = landmarks[14];
+    const pinkyPIP = landmarks[18];
+
+    // Check if fingers are extended
+    const isIndexUp = indexTip.y < indexPIP.y;
+    const isMiddleUp = middleTip.y < middlePIP.y;
+    const isRingUp = ringTip.y < ringPIP.y;
+    const isPinkyUp = pinkyTip.y < pinkyPIP.y;
+
+    // Distance between thumb and index for pinching
+    const thumbIndexDist = calcDistance(thumbTip, indexTip);
+    const isPinching = thumbIndexDist < 0.05;
+
+    // Drawing (Index to Thumb + Rest fingers open)
+    if (isPinching && isMiddleUp && isRingUp && isPinkyUp) {
+        return 'DRAW';
+    }
+
+    // Swipe Potential (Index + Middle)
+    if (isIndexUp && isMiddleUp && !isRingUp && !isPinkyUp) {
+        return 'SWIPE_PENDING';
+    }
+    
+    // Pinky up only (Eraser)
+    if (!isIndexUp && !isMiddleUp && !isRingUp && isPinkyUp) {
+        return 'ERASE';
+    }
+
+    // Fist (Drag) - All fingers down
+    if (!isIndexUp && !isMiddleUp && !isRingUp && !isPinkyUp) {
+        return 'DRAG';
+    }
+
+    // Fallback IDLE
+    return 'IDLE';
+}
+
+// Low pass filter is now per-hand in handStates
+
+function updateFPS() {
+    frameCount++;
+    const now = performance.now();
+    if (now - lastFrameTime >= 1000) {
+        fpsCounter.innerText = `${frameCount} FPS`;
+        frameCount = 0;
+        lastFrameTime = now;
+    }
+}
+
+// Draw a stylized glowing cursor
+function drawCursor(ctx, x, y, size, color, isEraser = false) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x, y, size, 0, 2 * Math.PI);
+    
+    if (isEraser) {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
+        ctx.strokeStyle = 'rgba(255, 100, 100, 0.8)';
+        ctx.lineWidth = 2;
+    } else {
+        ctx.fillStyle = color;
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 10;
+        ctx.strokeStyle = 'white';
+        ctx.lineWidth = 2;
+    }
+    
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+}
+
+// MediaPipe Callbacks
+function onResults(results) {
+    updateFPS();
+
+    // Clear video canvas for this frame
+    videoCtx.save();
+    videoCtx.clearRect(0, 0, videoCanvas.width, videoCanvas.height);
+    
+    // Draw raw video to video_canvas
+    videoCtx.drawImage(results.image, 0, 0, videoCanvas.width, videoCanvas.height);
+
+    let activeGestures = [];
+
+    if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+        results.multiHandLandmarks.forEach((landmarks, index) => {
+            if (!results.multiHandedness || !results.multiHandedness[index]) return;
+            
+            const rawLabel = results.multiHandedness[index].label;
+            // Normalize handedness label (MediaPipe can sometimes return "left" or "right" in different versions)
+            const handedness = rawLabel.toLowerCase().includes('right') ? 'Right' : 'Left';
+            const state = handStates[handedness];
+            
+            if (!state) return;
+            
+            // Draw skeleton if available
+            const handColor = handedness === 'Right' ? '#3b82f6' : '#a855f7';
+            if (typeof drawConnectors !== 'undefined' && typeof HAND_CONNECTIONS !== 'undefined') {
+                drawConnectors(videoCtx, landmarks, HAND_CONNECTIONS, {
+                    color: `${handColor}88`,
+                    lineWidth: 4
+                });
+            }
+
+            // Custom landmark drawing for "premium" look
+            landmarks.forEach((lm, i) => {
+                const isTip = [4, 8, 12, 16, 20].includes(i);
+                const x = lm.x * videoCanvas.width;
+                const y = lm.y * videoCanvas.height;
+                
+                videoCtx.beginPath();
+                videoCtx.arc(x, y, isTip ? 4 : 2, 0, 2 * Math.PI);
+                videoCtx.fillStyle = isTip ? 'white' : handColor;
+                if (isTip) {
+                    videoCtx.shadowBlur = 10;
+                    videoCtx.shadowColor = 'white';
+                } else {
+                    videoCtx.shadowBlur = 0;
+                }
+                videoCtx.fill();
+            });
+
+            const gesture = getGesture(landmarks);
+            state.currentGesture = gesture;
+            activeGestures.push(gesture);
+
+            // coordinate conversion
+            const indexTip = landmarks[8];
+            const targetX = indexTip.x * outputCanvas.width;
+            const targetY = indexTip.y * outputCanvas.height;
+
+            // Smooth movement
+            state.smoothedX += (targetX - state.smoothedX) * SMOOTHING;
+            state.smoothedY += (targetY - state.smoothedY) * SMOOTHING;
+
+            // --- HOVER DETECTION ---
+            if (!state.dragState.isDragging) {
+                const hx = state.smoothedX;
+                const hy = state.smoothedY;
+                // Identify stroke NOT already being dragged by the other hand
+                const otherHand = handedness === 'Right' ? 'Left' : 'Right';
+                const otherDragged = handStates[otherHand].dragState.selectedStroke;
+
+                hoveredStroke = [...allStrokes].reverse().find(s => {
+                    if (s === otherDragged) return false; // Ignore if already being moved
+                    if (!s.bounds) updateStrokeBounds(s);
+                    if (hx < s.bounds.x || hx > s.bounds.x + s.bounds.w ||
+                        hy < s.bounds.y || hy > s.bounds.y + s.bounds.h) return false;
+                    return getDistanceToStroke(hx, hy, s) < 40;
+                });
+            }
+
+            // Handle Gestures
+            if (gesture === 'DRAW' || gesture === 'ERASE') {
+                if (!state.isDrawing) {
+                    state.isDrawing = true;
+                    state.activeStroke = {
+                        points: [{x: state.smoothedX, y: state.smoothedY}],
+                        color: currentColor,
+                        size: gesture === 'ERASE' ? currentSize * 3 : currentSize,
+                        isEraser: gesture === 'ERASE',
+                        bounds: null
+                    };
+                    allStrokes.push(state.activeStroke);
+                    redoStack = []; 
+                } else {
+                    state.activeStroke.points.push({x: state.smoothedX, y: state.smoothedY});
+                    updateStrokeBounds(state.activeStroke);
+                }
+                renderAllStrokes();
+                
+                const cursorColor = gesture === 'ERASE' ? null : currentColor;
+                drawCursor(videoCtx, targetX, targetY, (state.activeStroke.size)/2 + 2, cursorColor, gesture === 'ERASE');
+            } 
+            else if (gesture === 'DRAG') {
+                state.isDrawing = false;
+                if (!state.dragState.isDragging && hoveredStroke) {
+                    state.dragState.isDragging = true;
+                    state.dragState.selectedStroke = hoveredStroke;
+                    state.dragState.startX = state.smoothedX;
+                    state.dragState.startY = state.smoothedY;
+                    state.dragState.originalPoints = hoveredStroke.points.map(p => ({...p}));
+                }
+
+                if (state.dragState.isDragging && state.dragState.selectedStroke) {
+                    const dx = state.smoothedX - state.dragState.startX;
+                    const dy = state.smoothedY - state.dragState.startY;
+
+                    state.dragState.selectedStroke.points = state.dragState.originalPoints.map(p => ({
+                        x: p.x + dx,
+                        y: p.y + dy
+                    }));
+                    updateStrokeBounds(state.dragState.selectedStroke);
+                    renderAllStrokes();
+
+                    // Check if over trash zone
+                    const trashZone = document.getElementById('trash-zone');
+                    const trashRect = trashZone.getBoundingClientRect();
+                    // Add padding to make it easier to hit
+                    const padding = 20;
+                    if (targetX >= trashRect.left - padding && targetX <= trashRect.right + padding &&
+                        targetY >= trashRect.top - padding && targetY <= trashRect.bottom + padding) {
+                        
+                        state.dragState.isOverTrash = true;
+                        
+                        // Highlight trash zone
+                        trashZone.classList.add('scale-125', 'bg-red-500/80', 'border-red-500');
+                        trashZone.classList.remove('bg-gray-900/60', 'opacity-50', 'border-gray-700/50');
+                        const icon = trashZone.querySelector('i');
+                        const text = trashZone.querySelector('span');
+                        icon.classList.add('text-white');
+                        icon.classList.remove('text-gray-400');
+                        text.classList.add('text-white');
+                        text.classList.remove('text-gray-400');
+
+                        // Make stroke semi-transparent
+                        videoCtx.save();
+                        const b = state.dragState.selectedStroke.bounds;
+                        if (b) {
+                            videoCtx.fillStyle = 'rgba(239, 68, 68, 0.3)'; // Red tint
+                            videoCtx.fillRect(b.x, b.y, b.w, b.h);
+                        }
+                        videoCtx.restore();
+
+                    } else {
+                        state.dragState.isOverTrash = false;
+                        
+                        // Reset trash zone to normal visible state (if still dragging)
+                        trashZone.classList.remove('scale-125', 'bg-red-500/80', 'border-red-500');
+                        trashZone.classList.add('bg-gray-900/60', 'opacity-50', 'border-gray-700/50');
+                        const icon = trashZone.querySelector('i');
+                        const text = trashZone.querySelector('span');
+                        icon.classList.remove('text-white');
+                        icon.classList.add('text-gray-400');
+                        text.classList.remove('text-white');
+                        text.classList.add('text-gray-400');
+                    }
+
+                    // Draw Selection Box on Video Preview (Hand-specific color)
+                    const b = state.dragState.selectedStroke.bounds;
+                    if (b) {
+                        videoCtx.save();
+                        videoCtx.setLineDash([8, 8]);
+                        videoCtx.strokeStyle = state.dragState.isOverTrash ? 'rgba(239, 68, 68, 0.9)' : (handedness === 'Right' ? 'rgba(59, 130, 246, 0.7)' : 'rgba(168, 85, 247, 0.7)');
+                        videoCtx.lineWidth = 4;
+                        videoCtx.strokeRect(b.x, b.y, b.w, b.h);
+                        videoCtx.fillStyle = state.dragState.isOverTrash ? 'rgba(239, 68, 68, 0.1)' : 'rgba(255, 255, 255, 0.05)';
+                        videoCtx.fillRect(b.x, b.y, b.w, b.h);
+                        videoCtx.fillStyle = 'white';
+                        videoCtx.font = 'bold 14px Inter';
+                        videoCtx.fillText(state.dragState.isOverTrash ? 'DELETE' : `${handedness.toUpperCase()} GRAB`, b.x + 10, b.y + 25);
+                        videoCtx.restore();
+                    }
+                }
+
+                // Dragging Cursor
+                drawCursor(videoCtx, targetX, targetY, 20, 'rgba(255, 255, 255, 0.2)', false);
+                videoCtx.fillStyle = 'white';
+                videoCtx.font = '24px "Font Awesome 6 Free"';
+                videoCtx.fontWeight = '900';
+                videoCtx.fillText('\uf256', targetX - 12, targetY + 8); 
+            }
+            else {
+                // If IDLE, we still render to show hover glow
+                if (!state.isDrawing && !state.dragState.isDragging) {
+                    renderAllStrokes();
+                }
+
+                // Reset drawing state for this hand
+                if (state.isDrawing) {
+                    state.isDrawing = false;
+                    state.activeStroke = null;
+                }
+
+                // End drag if it was active
+                if (state.dragState.isDragging && gesture !== 'DRAG') {
+                    if (state.dragState.isOverTrash && state.dragState.selectedStroke) {
+                        // Delete the stroke
+                        allStrokes = allStrokes.filter(s => s !== state.dragState.selectedStroke);
+                        renderAllStrokes();
+                    }
+
+                    state.dragState.isDragging = false;
+                    state.dragState.selectedStroke = null;
+                    state.dragState.originalPoints = null;
+                    state.dragState.isOverTrash = false;
+                }
+
+                drawCursor(videoCtx, targetX, targetY, 4, 'rgba(255,255,255,0.5)');
+            }
+
+            // --- HAND-SPECIFIC SWIPES ---
+            if (gesture === 'SWIPE_PENDING') {
+                if (!state.swipeTriggered) {
+                    if (state.swipeStartTime === 0) {
+                        state.swipeStartX = state.smoothedX;
+                        state.swipeStartTime = performance.now();
+                    } else {
+                        const dt = performance.now() - state.swipeStartTime;
+                        const dx = state.smoothedX - state.swipeStartX;
+                        
+                        if (dt < 300 && Math.abs(dx) > 150) { 
+                            if (handedness === 'Right') {
+                                // Right hand swipe = Undo
+                                undo();
+                                const btn = document.getElementById('undo-btn');
+                                btn.classList.add('bg-blue-600', 'scale-110');
+                                setTimeout(() => btn.classList.remove('bg-blue-600', 'scale-110'), 200);
+                            } else {
+                                // Left hand swipe = Redo
+                                redo();
+                                const btn = document.getElementById('redo-btn');
+                                btn.classList.add('bg-purple-600', 'scale-110');
+                                setTimeout(() => btn.classList.remove('bg-purple-600', 'scale-110'), 200);
+                            }
+                            state.swipeTriggered = true;
+                        } else if (dt > 300) {
+                            state.swipeStartX = state.smoothedX;
+                            state.swipeStartTime = performance.now();
+                        }
+                    }
+                }
+            } else {
+                state.swipeStartTime = 0;
+                state.swipeTriggered = false;
+            }
+        });
+
+        // Global Action: Dual-Hand Clap to Clear
+        if (results.multiHandLandmarks.length === 2 && clearCooldown === 0) {
+            const wrist1 = results.multiHandLandmarks[0][0];
+            const wrist2 = results.multiHandLandmarks[1][0];
+            const dist = calcDistance(wrist1, wrist2);
+            
+            if (dist < 0.1) {
+                clearCanvas();
+                clearCooldown = 40;
+                const btn = document.getElementById('clear-btn');
+                btn.classList.add('bg-red-500', 'scale-110');
+                setTimeout(() => btn.classList.remove('bg-red-500', 'scale-110'), 200);
+                activeGestures.push('CLAP_CLEAR');
+            }
+        }
+
+        // Finalize active gestures for UI
+        activeGestures = [...new Set(activeGestures)]; // Unique
+        
+        // Update Status UI
+        const primaryGesture = activeGestures[0];
+        statusText.innerText = trackingMode === 1 ? `Mode: ${primaryGesture}` : `Dual Mode: ${activeGestures.join(' + ')}`;
+        
+        // --- Visual Notations (Screen Glows) ---
+        const uiLayer = document.getElementById('ui-layer');
+        uiLayer.classList.remove('notation-draw', 'notation-drag', 'notation-swipe');
+        
+        if (activeGestures.includes('DRAW')) {
+            uiLayer.classList.add('notation-draw');
+            uiLayer.style.setProperty('--brush-color', currentColor + '66'); // 40% opacity
+            statusDot.className = 'w-2.5 h-2.5 rounded-full bg-blue-500 shadow-[0_0_8px_rgba(59,130,246,0.8)]';
+        }
+        else if (activeGestures.includes('ERASE')) {
+            statusDot.className = 'w-2.5 h-2.5 rounded-full bg-pink-500 shadow-[0_0_8px_rgba(236,72,153,0.8)]';
+        }
+        else if (activeGestures.includes('DRAG')) {
+            uiLayer.classList.add('notation-drag');
+            statusDot.className = 'w-2.5 h-2.5 rounded-full bg-yellow-400 shadow-[0_0_8px_rgba(250,204,21,0.8)]';
+        }
+        else if (activeGestures.includes('SWIPE_PENDING')) {
+            uiLayer.classList.add('notation-swipe');
+            statusDot.className = 'w-2.5 h-2.5 rounded-full bg-yellow-400 shadow-[0_0_8px_rgba(250,204,21,0.8)]';
+        }
+        else if (activeGestures.includes('CLAP_CLEAR')) {
+            statusDot.className = 'w-2.5 h-2.5 rounded-full bg-red-600 shadow-[0_0_12px_rgba(239,68,68,1)] animate-ping';
+        }
+        else statusDot.className = 'w-2.5 h-2.5 rounded-full bg-gray-500';
+
+        // Cooldown decrements
+        if (undoCooldown > 0) undoCooldown--;
+        if (clearCooldown > 0) clearCooldown--;
+
+        // Manage Trash Zone Base Visibility
+        const isAnyDragging = handStates['Left'].dragState.isDragging || handStates['Right'].dragState.isDragging;
+        const trashZone = document.getElementById('trash-zone');
+        if (isAnyDragging) {
+            trashZone.classList.remove('-bottom-24', 'opacity-0');
+            trashZone.classList.add('bottom-8');
+            // the opacity-50 is handled by hover logic, but ensure it's not opacity-0
+        } else {
+            trashZone.classList.remove('bottom-8', 'opacity-50', 'scale-125', 'bg-red-500/80', 'border-red-500');
+            trashZone.classList.add('-bottom-24', 'opacity-0', 'bg-gray-900/60', 'border-gray-700/50');
+            const icon = trashZone.querySelector('i');
+            const text = trashZone.querySelector('span');
+            icon.classList.remove('text-white');
+            icon.classList.add('text-gray-400');
+            text.classList.remove('text-white');
+            text.classList.add('text-gray-400');
+        }
+
+    } else {
+        statusText.innerText = 'Hand not detected';
+        statusDot.className = 'w-2.5 h-2.5 rounded-full bg-yellow-500 animate-pulse shadow-[0_0_8px_rgba(234,179,8,0.8)]';
+        Object.keys(handStates).forEach(side => handStates[side].isDrawing = false);
+    }
+    videoCtx.restore();
+}
+
+// Setup MediaPipe Hands
+const hands = new Hands({locateFile: (file) => {
+  return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+}});
+
+hands.setOptions({
+  maxNumHands: 2,
+  modelComplexity: 1,
+  minDetectionConfidence: 0.7, // Lower detection to find hands easier
+  minTrackingConfidence: 0.85, // Higher tracking to keep them stable
+  selfieMode: true
+});
+
+hands.onResults(onResults);
+
+// Start Webcam
+const camera = new Camera(videoElement, {
+  onFrame: async () => {
+    try {
+        await hands.send({image: videoElement});
+    } catch (e) {
+        console.error("Hands send error:", e);
+    }
+  },
+  width: 1280,
+  height: 720,
+  facingMode: 'user'
+});
+
+statusText.innerText = 'Initializing Camera...';
+
+// Loader text animation
+const loaderText = document.getElementById('loader-text');
+const loadingPhrases = [
+    "Loading Neural Engine...",
+    "Calibrating Computer Vision...",
+    "Initializing Hand Tracking...",
+    "Preparing Canvas...",
+    "Starting Camera..."
+];
+let phraseIndex = 0;
+const phraseInterval = setInterval(() => {
+    phraseIndex = (phraseIndex + 1) % loadingPhrases.length;
+    if(loaderText) loaderText.innerText = loadingPhrases[phraseIndex];
+}, 1200);
+
+function hideLoader() {
+    clearInterval(phraseInterval);
+    const loader = document.getElementById('loader-overlay');
+    if (loader) {
+        loader.style.opacity = '0';
+        loader.style.pointerEvents = 'none';
+        loader.style.transform = 'scale(1.05)';
+        setTimeout(() => loader.remove(), 1000);
+    }
+}
+
+camera.start().then(() => {
+    console.log("Camera started successfully.");
+    statusText.innerText = 'Ready. Bring hand in view.';
+    statusDot.className = 'w-2.5 h-2.5 rounded-full bg-green-500 shadow-[0_0_8px_rgba(34,197,94,0.8)]';
+    hideLoader();
+}).catch(err => {
+    statusText.innerText = 'Camera Error. Check permissions.';
+    statusDot.className = 'w-2.5 h-2.5 rounded-full bg-red-500';
+    console.error("Camera start error:", err);
+    if(loaderText) {
+        loaderText.innerText = "Camera Access Required";
+        loaderText.classList.add('text-red-400');
+    }
+    setTimeout(() => {
+        alert('Please allow camera access to use AirCanvas Pro.');
+        hideLoader();
+    }, 500);
+});
+
+// Initial clear to set up the empty state
+setTimeout(() => {
+    clearCanvas();
+    console.log("AirCanvas Pro script fully loaded.");
+}, 500);
